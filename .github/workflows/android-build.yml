@@ -1,0 +1,76 @@
+name: Android APK (CPU + Qualcomm HTP)
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        name: Checkout application
+      - uses: actions/checkout@v4
+        name: Checkout llama.cpp
+        with:
+          repository: ggml-org/llama.cpp
+          path: third_party/llama.cpp
+          fetch-depth: 1
+      - name: Record llama.cpp revision
+        working-directory: third_party/llama.cpp
+        run: git rev-parse HEAD | tee ../../llama-cpp-revision.txt
+      - name: Build llama.cpp Snapdragon Android package
+        working-directory: third_party/llama.cpp
+        run: |
+          python3 scripts/snapdragon/build.py \
+            --target android \
+            --jobs 4
+      - name: Stage native libraries and headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG="third_party/llama.cpp/pkg-android/llama.cpp"
+          DEST="app/src/main/jniLibs/arm64-v8a"
+          INC="app/src/main/cpp/include"
+          mkdir -p "$DEST" "$INC"
+          cp "$PKG/lib"/*.so "$DEST/"
+          cp -R "$PKG/include/." "$INC/" 2>/dev/null || true
+          test -f "$DEST/libllama.so"
+          test -f "$DEST/libggml-cpu.so"
+          test -f "$DEST/libggml-htp-v73.so"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build debug APK
+        run: gradle --no-daemon :app:assembleDebug
+      - name: Verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          unzip -l "$APK" | grep 'lib/arm64-v8a/libggml-htp-v73.so'
+          unzip -l "$APK" | grep 'lib/arm64-v8a/libggml-cpu.so'
+          sha256sum "$APK" > apk-sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hexagon-playground-debug-apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            apk-sha256.txt
+            llama-cpp-revision.txt
+          if-no-files-found: error
+          retention-days: 14
